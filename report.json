@@ -1,0 +1,118 @@
+{
+  "schema_version": "1.0",
+  "report_id": "CAIRN-TR-2026-01",
+  "status": "verified",
+  "published_date": "2026-12-19",
+  "organization": "Cairn Artificial Intelligence",
+  "website": "https://cairnlab.cv",
+  "repository": "https://github.com/Cairn-Artificial-intelligence/cairn-arch",
+  "title": "Equal-FLOPs Pre-Training Scaling of MuonH, 4-Stream mHC, and Engram Conditional Memory (50M -> 150M)",
+  "short_summary": "Controlled Pure-JAX scaling ladder on FineWeb-Edu (26.2M tokens/run, Google Colab TPU v5e-1, 0 spikes). MuonH cuts 150M validation loss by -0.913 nats at 2.6% overhead; 4-stream mHC + Engram (5x LR) adds -0.104 nats at every FLOPs checkpoint; 50M combined beats vanilla 150M AdamW by -0.323 BPB at 4.5x fewer active parameters.",
+  "hardware": "Google Colab TPU v5e-1 (16 GB HBM, bfloat16)",
+  "dataset": "FineWeb-Edu (sample-10BT, 000_00000.parquet, 26.2M tokens/run, 65,536 tok/step)",
+  "assets": [
+    {
+      "id": "scaling_150m",
+      "title": "150M Equal-FLOPs Scaling Ladder on FineWeb-Edu",
+      "path": "assets/scaling_150m_tpu_v5e1.png"
+    },
+    {
+      "id": "ablation_50m",
+      "title": "50M Equal-FLOPs 4-Way Ablation on FineWeb-Edu",
+      "path": "assets/ablation_50m_round2.jpg"
+    }
+  ],
+  "scales": {
+    "50m": {
+      "layers": 8,
+      "d_model": 512,
+      "tokens_per_run": 26214400,
+      "runs": [
+        {
+          "run_name": "baseline_50m",
+          "label": "AdamW 3e-3 Baseline",
+          "active_backbone_params": 23602688,
+          "engram_params": 0,
+          "val_loss": 5.5174,
+          "val_bpb": 1.9900,
+          "tok_per_sec": 133868,
+          "spikes": 0
+        },
+        {
+          "run_name": "ablation_50m_muonh",
+          "label": "+ MuonH",
+          "active_backbone_params": 23602688,
+          "engram_params": 0,
+          "val_loss": 4.4650,
+          "val_bpb": 1.6104,
+          "tok_per_sec": 132005,
+          "spikes": 0
+        },
+        {
+          "run_name": "ablation_50m_mhc",
+          "label": "+ 4-Stream mHC",
+          "active_backbone_params": 24422320,
+          "engram_params": 0,
+          "val_loss": 4.3672,
+          "val_bpb": 1.5751,
+          "tok_per_sec": 46981,
+          "spikes": 0
+        },
+        {
+          "run_name": "ablation_50m_mhc_engram",
+          "label": "+ 4-Stream mHC + Engram (5x LR)",
+          "active_backbone_params": 25084336,
+          "engram_params": 16777472,
+          "val_loss": 4.3506,
+          "val_bpb": 1.5691,
+          "tok_per_sec": 43822,
+          "spikes": 0
+        }
+      ]
+    },
+    "150m": {
+      "layers": 18,
+      "d_model": 768,
+      "tokens_per_run": 26214400,
+      "runs": [
+        {
+          "run_name": "baseline_150m",
+          "label": "AdamW 2e-3 Baseline",
+          "active_backbone_params": 113276928,
+          "engram_params": 0,
+          "val_loss": 5.2447,
+          "val_bpb": 1.8916,
+          "tok_per_sec": 50499,
+          "spikes": 0
+        },
+        {
+          "run_name": "ablation_150m_muonh",
+          "label": "+ MuonH",
+          "active_backbone_params": 113276928,
+          "engram_params": 0,
+          "val_loss": 4.3314,
+          "val_bpb": 1.5622,
+          "tok_per_sec": 49188,
+          "spikes": 0
+        },
+        {
+          "run_name": "ablation_150m_mhc_engram",
+          "label": "+ 4-Stream mHC + Engram (5x LR)",
+          "active_backbone_params": 117035724,
+          "engram_params": 33554176,
+          "val_loss": 4.2272,
+          "val_bpb": 1.5246,
+          "tok_per_sec": 12750,
+          "spikes": 0
+        }
+      ]
+    }
+  },
+  "key_findings": [
+    "50M MuonH+mHC+Engram (25.1M active params, 1.5691 BPB) beats vanilla 150M AdamW (113.3M active params, 1.8916 BPB) by -0.323 BPB at 4.5x fewer active parameters.",
+    "MuonH achieves -0.913 nats at 150M (-1.052 nats at 50M) with only 2.6% wall-clock overhead.",
+    "Unfused XLA 4-stream mHC + Engram wins every FLOPs checkpoint (-0.104 nats over MuonH at 150M) but incurs ~3.9x wall-clock slowdown without fused Pallas/Triton kernels.",
+    "Looped Transformer (8 -> 12 effective layers) underperformed flat MuonH on equal FLOPs and was dropped.",
+    "Engram conditional memory requires a dedicated 5x LR optimizer group to converge on sparse N-gram hash buckets."
+  ]
+}
