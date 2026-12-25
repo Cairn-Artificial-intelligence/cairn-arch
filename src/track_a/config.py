@@ -23,6 +23,10 @@ class ModelConfig:
     core_layers: int = 6
     coda_layers: int = 2
     num_loops: int = 1  # 1 = standard Transformer, >1 = Looped Transformer
+    elastic_loops: bool = False  # Dory2.0-style Elastic Latent Recurrence (supervise/eval all depths 1..K)
+    loop_adapter_rank: int = 0  # Per-loop zero-init low-rank residual adapter (0 = disabled)
+    depth_distill_weight: float = 0.0  # Self-distillation KL(p_K || p_k) weight for k < K
+    elastic_aux_ce_weight: float = 0.5  # Auxiliary CE weight averaged across intermediate depths k < K
     mhc_streams: int = 1  # 1 = standard residual, 4 = DeepSeek 4-stream mHC
     mhc_sinkhorn_iters: int = 10
     use_engram: bool = False

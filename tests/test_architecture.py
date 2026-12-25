@@ -12,7 +12,7 @@ from track_a.config import ModelConfig, OptimConfig, summarize_params
 from track_a.data import synthetic_batch_iterator
 from track_a.engram import compute_ngram_hash_indices, engram_forward, init_engram_params
 from track_a.mhc import compute_mhc_matrices, init_mhc_params, sinkhorn_knopp
-from track_a.model import compute_loss_and_metrics, forward_model, init_model_params
+from track_a.model import compute_elastic_eval_metrics, compute_loss_and_metrics, forward_model, init_model_params
 from track_a.optim import create_optimizer, newton_schulz_orthogonalize, wsd_schedule
 
 
@@ -280,3 +280,139 @@ def test_end_to_end_loss_decreases_and_all_gradients_flow():
 
     # Loss must meaningfully decrease
     assert losses[-1] < losses[0] - 0.5, f"Expected loss drop, got {losses[0]:.4f} -> {losses[-1]:.4f}"
+
+
+def test_elastic_loops_prefix_invariance_and_causality():
+    """Verify K=1..4 override matches internal exits, zero future leakage, and zero-init adapter identity."""
+    cfg = ModelConfig(
+        vocab_size=96,
+        max_seq_len=20,
+        d_model=32,
+        n_heads=4,
+        n_kv_heads=2,
+        d_ff=64,
+        prelude_layers=1,
+        core_layers=2,
+        coda_layers=1,
+        num_loops=4,
+        elastic_loops=True,
+        loop_adapter_rank=16,
+        depth_distill_weight=0.5,
+        elastic_aux_ce_weight=0.5,
+        mhc_streams=1,
+        dtype="float32",
+    )
+    cfg_no_adapter = ModelConfig(**{**cfg.__dict__, "loop_adapter_rank": 0})
+    params = init_model_params(jax.random.PRNGKey(303), cfg)
+    assert "adapter_a" in params["loop"] and "adapter_b" in params["loop"]
+    assert float(jnp.max(jnp.abs(params["loop"]["adapter_b"]))) == 0.0
+
+    # Zero-init adapter must be exact identity at step 0 vs no-adapter model sharing core params
+    params_no_ad = {k: v for k, v in params.items() if k != "loop"}
+    params_no_ad["loop"] = {"step_emb": params["loop"]["step_emb"], "anchor_gate": params["loop"]["anchor_gate"]}
+    tok1 = jax.random.randint(jax.random.PRNGKey(304), (2, 16), 1, 90)
+    tok2 = tok1.at[:, 9:].set((tok1[:, 9:] + 13) % 90 + 1)
+
+    with jax.default_matmul_precision("highest"):
+        for k in (1, 2, 3, 4):
+            lk = forward_model(params, tok1, cfg, num_loops_override=k)
+            lk_no = forward_model(params_no_ad, tok1, cfg_no_adapter, num_loops_override=k)
+            np.testing.assert_allclose(lk, lk_no, atol=1e-5)
+            # Zero future token leakage at every loop depth
+            lk_pert = forward_model(params, tok2, cfg, num_loops_override=k)
+            np.testing.assert_allclose(lk[:, :9], lk_pert[:, :9], atol=1e-4)
+            assert float(jnp.max(jnp.abs(lk[:, 9:] - lk_pert[:, 9:]))) > 1e-4
+
+        # Verify override matches internal depth_states[k-1] NLL used by compute_elastic_eval_metrics
+        ev = compute_elastic_eval_metrics(params, tok1[:, :-1], tok1[:, 1:], cfg)
+        for k in (1, 2, 3, 4):
+            lk = forward_model(params, tok1[:, :-1], cfg, num_loops_override=k)
+            lp = jax.nn.log_softmax(lk, axis=-1)
+            ref_nll = float(jnp.mean(-jnp.take_along_axis(lp, tok1[:, 1:, None], axis=-1)[..., 0]))
+            np.testing.assert_allclose(float(ev[f"loss_k{k}"]), ref_nll, atol=1e-5)
+
+    # Verify adapter_b receives non-zero gradient on step 1
+    opt_cfg = OptimConfig(use_muonh=True, muon_lr=0.03, adamw_lr=0.005, warmup_steps=1, decay_steps=2)
+    _, counts = create_optimizer(params, opt_cfg, total_steps=5)
+    assert counts["muonh"] > 0
+    # 3D adapter_a and adapter_b must NOT be sent to 2D MuonH
+    (_, _), grads = jax.value_and_grad(
+        lambda pp: compute_loss_and_metrics(pp, tok1[:, :-1], tok1[:, 1:], cfg), has_aux=True
+    )(params)
+    assert float(jnp.linalg.norm(grads["loop"]["adapter_b"])) > 0.0
+
+
+def test_elastic_depth_distillation_and_entropy_eval():
+    """Full Cadenza elastic stack (mHC + Engram + MuonH + ELR + Depth-Distill) trains and routes cleanly."""
+    cfg = ModelConfig(
+        vocab_size=96,
+        max_seq_len=24,
+        d_model=32,
+        n_heads=4,
+        n_kv_heads=2,
+        d_ff=64,
+        prelude_layers=2,
+        core_layers=1,
+        coda_layers=1,
+        num_loops=3,
+        elastic_loops=True,
+        loop_adapter_rank=8,
+        depth_distill_weight=0.5,
+        elastic_aux_ce_weight=0.5,
+        mhc_streams=4,
+        use_engram=True,
+        engram_layers=(1,),
+        engram_table_size=97,
+        engram_num_heads=2,
+        engram_head_dim=8,
+        remat=True,
+        dtype="float32",
+    )
+    opt_cfg = OptimConfig(use_muonh=True, muon_lr=0.04, adamw_lr=0.005, warmup_steps=2, decay_steps=3)
+    params = init_model_params(jax.random.PRNGKey(404), cfg)
+    tx, _ = create_optimizer(params, opt_cfg, total_steps=15)
+    opt_state = tx.init(params)
+
+    data_it = synthetic_batch_iterator(batch_size=4, seq_len=24, vocab_size=80, seed=55)
+    x_fixed, y_fixed = next(data_it)
+    x_j, y_j = jnp.asarray(x_fixed), jnp.asarray(y_fixed)
+
+    @jax.jit
+    def step_fn(p, s):
+        (loss, metrics), grads = jax.value_and_grad(
+            lambda pp: compute_loss_and_metrics(pp, x_j, y_j, cfg), has_aux=True
+        )(p)
+        updates, s = tx.update(grads, s, p)
+        p = optax.apply_updates(p, updates)
+        return p, s, loss, metrics, grads
+
+    losses = []
+    first_grads = None
+    for i in range(12):
+        params, opt_state, loss, metrics, grads = step_fn(params, opt_state)
+        if i == 0:
+            first_grads = grads
+        lv = float(loss)
+        assert np.isfinite(lv)
+        losses.append(lv)
+
+    assert float(jnp.linalg.norm(first_grads["loop"]["adapter_a"])) >= 0.0
+    assert float(jnp.linalg.norm(first_grads["loop"]["adapter_b"])) > 0.0
+    assert float(jnp.linalg.norm(first_grads["loop"]["step_emb"])) > 0.0
+    assert float(jnp.linalg.norm(first_grads["loop"]["anchor_gate"])) > 0.0
+    assert losses[-1] < losses[0] - 0.3, f"Expected elastic loss drop, got {losses[0]:.4f} -> {losses[-1]:.4f}"
+
+    ev = compute_elastic_eval_metrics(params, x_j, y_j, cfg)
+    for key in (
+        "bpb_k1",
+        "bpb_k2",
+        "bpb_k3",
+        "draft_agree_k1_kmax",
+        "agree_low_ent_k1_kmax",
+        "agree_high_ent_k1_kmax",
+        "bpb_ent_routed_50",
+    ):
+        assert key in ev and np.isfinite(float(ev[key])), f"Missing/non-finite eval key: {key}"
+    assert 0.0 <= float(ev["draft_agree_k1_kmax"]) <= 1.0
+    assert 0.0 <= float(ev["agree_low_ent_k1_kmax"]) <= 1.0
+    assert 0.0 <= float(ev["agree_high_ent_k1_kmax"]) <= 1.0

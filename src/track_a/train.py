@@ -18,7 +18,7 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 
 from .config import ExperimentConfig, load_config, summarize_params
 from .data import build_data_iterators
-from .model import compute_loss_and_metrics, init_model_params
+from .model import compute_elastic_eval_metrics, compute_loss_and_metrics, init_model_params
 from .optim import create_optimizer
 
 
@@ -74,6 +74,9 @@ def make_train_and_eval_steps(
         }
         if cfg.model.mtp_steps > 0:
             init_metrics["mtp_loss"] = jnp.array(0.0, dtype=jnp.float32)
+        if cfg.model.elastic_loops and cfg.model.num_loops > 1:
+            init_metrics["aux_ce_loss"] = jnp.array(0.0, dtype=jnp.float32)
+            init_metrics["depth_kl"] = jnp.array(0.0, dtype=jnp.float32)
 
         (sum_grads, sum_metrics), _ = jax.lax.scan(
             _accum_body, (zero_grads, init_metrics), (x_micro, y_micro)
@@ -89,6 +92,10 @@ def make_train_and_eval_steps(
         return new_params, new_opt_state, metrics
 
     def _eval_step(params, x, y):
+        if cfg.model.elastic_loops and cfg.model.num_loops > 1:
+            return compute_elastic_eval_metrics(
+                params, x, y, cfg.model, bytes_per_token=cfg.data.bytes_per_token
+            )
         _, metrics = _loss_fn(params, x, y)
         return metrics
 
@@ -201,10 +208,13 @@ def run_training(cfg: ExperimentConfig) -> dict[str, Any]:
                 }
                 if "mtp_loss" in m_host:
                     record["train_mtp_loss"] = m_host["mtp_loss"]
+                if "aux_ce_loss" in m_host:
+                    record["train_aux_ce"] = m_host["aux_ce_loss"]
+                if "depth_kl" in m_host:
+                    record["train_depth_kl"] = m_host["depth_kl"]
 
                 if is_eval:
-                    val_losses = []
-                    val_bpbs = []
+                    val_accum: dict[str, list[float]] = {}
                     for _ in range(cfg.train.eval_batches):
                         vx, vy = next(val_it)
                         vm = eval_step(
@@ -212,10 +222,15 @@ def run_training(cfg: ExperimentConfig) -> dict[str, Any]:
                             jax.device_put(vx, data_sharding),
                             jax.device_put(vy, data_sharding),
                         )
-                        val_losses.append(float(jax.device_get(vm["loss"])))
-                        val_bpbs.append(float(jax.device_get(vm["bpb"])))
-                    record["val_loss"] = float(np.mean(val_losses))
-                    record["val_bpb"] = float(np.mean(val_bpbs))
+                        vm_host = jax.device_get(vm)
+                        for k, v in vm_host.items():
+                            val_accum.setdefault(k, []).append(float(v))
+                    for k, vals in val_accum.items():
+                        mean_v = float(np.mean(vals))
+                        if k in ("loss", "bpb"):
+                            record[f"val_{k}"] = mean_v
+                        else:
+                            record[f"val_{k}"] = mean_v
 
                 log_f.write(json.dumps(record) + "\n")
                 log_f.flush()
@@ -226,6 +241,17 @@ def run_training(cfg: ExperimentConfig) -> dict[str, Any]:
                     if "val_loss" in record
                     else ""
                 )
+                if "val_bpb_k1" in record:
+                    k_vals = [
+                        f"{record[f'val_bpb_k{ki}']:.3f}"
+                        for ki in range(1, cfg.model.num_loops + 1)
+                        if f"val_bpb_k{ki}" in record
+                    ]
+                    val_str += (
+                        f" | K1..{cfg.model.num_loops}={'/'.join(k_vals)}"
+                        f" agree={record.get('val_draft_agree_k1_kmax', 0.0):.3f}"
+                        f" routed={record.get('val_bpb_ent_routed_50', 0.0):.3f}"
+                    )
                 print(
                     f"[step {step:5d}/{cfg.train.total_steps}] "
                     f"loss={record['train_loss']:.4f} bpb={record['train_bpb']:.4f} "
