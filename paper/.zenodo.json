@@ -1,0 +1,39 @@
+{
+  "title": "Equal-FLOPs Pre-Training Scaling of MuonH, 4-Stream mHC, and Engram Conditional Memory (50M to 150M)",
+  "upload_type": "publication",
+  "publication_type": "preprint",
+  "publication_date": "2026-12-25",
+  "description": "Controlled Pure-JAX equal-FLOPs scaling ladder on FineWeb-Edu (26.2M tokens per run, Google Colab TPU v5e-1, zero loss spikes) evaluating MuonH, 4-stream Manifold-Constrained Hyper-Connections (mHC), Engram O(1) conditional N-gram memory (5x LR), and weight-tied Looped Transformers from 50M to 150M. MuonH cuts 150M validation loss by -0.913 nats at 2.6% wall-clock overhead; 4-stream mHC + Engram adds -0.104 nats (-1.018 nats total). The 50M combined architecture (25.1M active params, 1.5691 BPB) outperforms vanilla 150M AdamW (113.3M active params, 1.8916 BPB) by -0.323 BPB at 4.5x fewer active parameters. Documents five negative results and systems bottlenecks, including the 3.9x XLA unfused mHC slowdown.",
+  "creators": [
+    {
+      "name": "Cairn Artificial Intelligence",
+      "affiliation": "Independent Open Research Lab (cairnlab.cv)"
+    }
+  ],
+  "keywords": [
+    "large language models",
+    "pre-training",
+    "MuonH",
+    "manifold-constrained hyper-connections",
+    "Sinkhorn-Knopp",
+    "Engram conditional memory",
+    "equal-FLOPs scaling",
+    "JAX",
+    "TPU v5e"
+  ],
+  "license": "cc-by-4.0",
+  "access_right": "open",
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/Cairn-Artificial-intelligence/cairn-arch",
+      "relation": "isSupplementedBy",
+      "scheme": "url"
+    },
+    {
+      "identifier": "https://huggingface.co/CairnLab",
+      "relation": "isReferencedBy",
+      "scheme": "url"
+    }
+  ],
+  "notes": "Technical Report CAIRN-TR-2026-01. All raw metrics (report.json), code, and JAX tests are open source under Apache-2.0."
+}

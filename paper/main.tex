@@ -1,0 +1,146 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{natbib}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{cairnslate}{HTML}{1E3A5F}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{0pt}
+
+\title{\textbf{Equal-FLOPs Pre-Training Scaling of MuonH, 4-Stream mHC, and Engram Conditional Memory (50M to 150M)}}
+
+\author{
+  \textbf{Cairn Artificial Intelligence}\\
+  Independent Open Research Lab \quad $\cdot$ \quad \href{https://cairnlab.cv}{cairnlab.cv}\\
+  \small\texttt{CAIRN-TR-2026-01} \quad $\cdot$ \quad Code: \href{https://github.com/Cairn-Artificial-intelligence/cairn-arch}{github.com/Cairn-Artificial-intelligence/cairn-arch}
+}
+
+\date{December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+
+\begin{abstract}
+Before scaling compact domain-specialized language models in the \textsc{Motif} (0.5B--4B) and \textsc{Chord} (4B--14B) lines, we isolate the equal-FLOPs and wall-clock impact of four late-2025/2026 pre-training primitives inside a single Pure-JAX codebase on real \textsc{FineWeb-Edu} data (26.2M tokens per run, Google Colab TPU v5e-1, zero loss spikes): (1) \textbf{MuonH}, combining 5-step Newton--Schulz orthogonalization with Frobenius-norm hyperball projection; (2) \textbf{4-stream Manifold-Constrained Hyper-Connections (mHC)}, projecting residual mixing matrices onto the Birkhoff polytope via unrolled Sinkhorn--Knopp iterations; (3) \textbf{Engram conditional memory}, using $O(1)$ multi-hash N-gram lookup tables gated with RMSNorm and causal depthwise convolution under a dedicated $5\times$ learning-rate group; and (4) weight-tied \textbf{Looped Transformers}. Across a controlled 50M $\to$ 150M ladder, \textbf{MuonH} lowers 150M validation loss by \textbf{$-0.913$ nats ($-0.3294$ BPB)} with only \textbf{2.6\%} wall-clock overhead. Adding \textbf{4-stream mHC + Engram ($5\times$ LR)} reduces loss by an additional \textbf{$-0.104$ nats ($-0.0376$ BPB)} at 150M (\textbf{$-1.0175$ nats} total over tuned AdamW). At the same 26.2M-token budget, our 50M combined model (25.1M active backbone parameters, 1.5691 BPB) outperforms vanilla 150M AdamW (113.3M active parameters, 1.8916 BPB) by \textbf{$-0.3225$ BPB} using \textbf{4.5$\times$ fewer active parameters}. We also report five negative results and systems bottlenecks, including the \textbf{3.9$\times$} XLA throughput penalty of unfused 4-stream mHC at 18 layers and why equal-FLOPs weight-tied looping lost to flat MuonH without depth-distillation conditioning.
+\end{abstract}
+
+\section{Introduction}
+Independent research labs working within constrained GPU and TPU budgets cannot reproduce multi-trillion-token corporate pre-training runs by brute force. Instead, efficiency gains must be verified cleanly at small scale before investing scarce compute in larger checkpoints. Small-scale ablations are easy to distort: comparing a tuned optimizer against a weak baseline, running different token budgets, silently leaking host RAM, or ignoring wall-clock kernel slowdowns all produce misleading conclusions.
+
+This report documents \texttt{CAIRN-TR-2026-01}, a controlled equal-FLOPs pre-training ladder implemented in Pure JAX/Optax (\texttt{cairn-arch}) on a single Google Colab TPU v5e-1 (16\,GB HBM, native \texttt{bfloat16}). Our goals are twofold: (i) measure how much sample-efficiency leverage modern optimizers, manifold-constrained residual routing, and conditional N-gram memory provide across a $3\times$ jump in model scale (50M $\to$ 150M), and (ii) expose the exact engineering bottlenecks that must be resolved before scaling these components to future \textsc{Cadenza} pre-training runs.
+
+\section{Experimental Protocol}
+Every run in this study shares identical data order, tokenization, optimizer step counts, and validation batches:
+\begin{itemize}
+  \item \textbf{Data and tokenization:} Real \textsc{FineWeb-Edu} (\texttt{sample-10BT}, shard \texttt{000\_00000.parquet}, 2{,}053\,MB) \citep{penedo2024finewebedu} streamed directly from local Parquet via \texttt{pyarrow} and tokenized with \texttt{tiktoken} (\texttt{cl100k\_base} padded to 50{,}304 tokens).
+  \item \textbf{Token budget:} 400 optimizer steps $\times$ 65{,}536 tokens/step (\texttt{seq\_len = 1024}, effective batch 64) = \textbf{26{,}214{,}400 tokens per run}.
+  \item \textbf{Tuned AdamW baselines:} Decoupled weight decay 0.1 \citep{loshchilov2019adamw}, gradient clipping 1.0, Warmup--Stable--Decay (WSD) schedule \citep{hu2024wsd}, peak learning rate $3\times 10^{-3}$ at 50M and $2\times 10^{-3}$ at 150M, RMSNorm, QK-Norm \citep{henry2020qknorm}, SwiGLU \citep{shazeer2020swiglu}, and RoPE \citep{su2021rope}.
+  \item \textbf{Stability tracking:} An explicit spike counter flags any training step whose loss exceeds the rolling exponential mean by more than $3\sigma$. Every run reported in Section~\ref{sec:results} recorded \textbf{zero spikes}.
+\end{itemize}
+
+\section{Evaluated Primitives}
+\paragraph{MuonH.} For 2D hidden weight matrices, Muon \citep{jordan2024muon} orthogonalizes the momentum update via 5-step Newton--Schulz iteration. MuonH adds a hyperball projection back onto the initial Frobenius radius $\|W_0\|_F$, keeping update norms bounded without per-parameter second-moment buffers. Non-matrix parameters (embeddings, norms, gates, and biases) remain in AdamW.
+
+\paragraph{4-Stream Manifold-Constrained Hyper-Connections (mHC).} Standard single-stream residuals carry $x \in \mathbb{R}^{B \times T \times D}$. mHC widens the residual highway to 4 streams and mixes streams at each layer via a learned matrix $H_{\text{res}} \in \mathbb{R}^{4 \times 4}$ projected onto the Birkhoff polytope (non-negative doubly stochastic matrices with spectral norm $\le 1$) using 20 unrolled Sinkhorn--Knopp iterations \citep{sinkhorn1967concerning,xie2025mhc}. Crucially, mHC adds \textbf{zero bytes to the KV cache}.
+
+\paragraph{Engram Conditional Memory ($5\times$ LR).} Engram injects $O(1)$ multi-hash N-gram embedding lookups into the residual stream through an RMSNorm-gated causal depthwise convolution. Because sparse hash buckets receive far fewer gradient updates per step than dense attention weights, we isolate \texttt{engram\_tables} into a dedicated AdamW optimizer group with a \textbf{$5\times$ learning-rate multiplier}.
+
+\paragraph{Weight-Tied Looped Transformer (Round 1 only).} In an exploratory 50M Round~1 run, the central block was repeated once ($8 \to 12$ effective layers, $+50\%$ FLOPs/token). Because it underperformed flat MuonH on an equal-FLOPs basis, it was dropped before Round~2 and 150M scaling (Section~\ref{sec:neg}).
+
+\section{Results: 50M $\to$ 150M Equal-FLOPs Scaling Ladder}
+\label{sec:results}
+
+\subsection{50M Scale (8 Layers, $d_{\text{model}} = 512$, 8 Heads)}
+Table~\ref{tab:50m} and Figure~\ref{fig:50m} show the four-way controlled ablation at 50M total nominal scale (tied embeddings: 25{,}755{,}648 parameters).
+
+\begin{table}[h]
+\centering
+\caption{50M equal-FLOPs four-way ablation on \textsc{FineWeb-Edu} (26.2M tokens/run, $1\times$ TPU v5e-1).}
+\label{tab:50m}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Configuration & Active Backbone & Engram $O(1)$ & Val Loss & Val BPB & $\Delta$ BPB & Tok/s & Spikes \\
+\midrule
+\texttt{baseline\_50m} (AdamW $3\times 10^{-3}$) & 23,602,688 & 0 & 5.5174 & 1.9900 & --- & 133,868 & 0 \\
+\texttt{ablation\_50m\_muonh} (+ MuonH) & 23,602,688 & 0 & 4.4650 & 1.6104 & $-0.3796$ & 132,005 & 0 \\
+\texttt{ablation\_50m\_mhc} (+ 4-stream mHC) & 24,422,320 & 0 & 4.3672 & 1.5751 & $-0.4149$ & 46,981 & 0 \\
+\texttt{ablation\_50m\_mhc\_engram} (+ Engram $5\times$) & 25,084,336 & 16,777,472 & \textbf{4.3506} & \textbf{1.5691} & \textbf{$-0.4209$} & 43,822 & 0 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\linewidth]{figures/ablation_50m_round2.jpg}
+\caption{50M equal-FLOPs Round~2 ablation on \textsc{FineWeb-Edu} (Google Colab TPU v5e-1). MuonH accounts for the largest single gain; 4-stream mHC and Engram ($5\times$ LR) stack cleanly on top with zero loss spikes.}
+\label{fig:50m}
+\end{figure}
+
+\subsection{150M Scale (18 Layers, $d_{\text{model}} = 768$, 12 Heads)}
+Table~\ref{tab:150m} and Figure~\ref{fig:150m} repeat the key configurations at 150M scale (tied embeddings: 38{,}633{,}472 parameters) with the same 26.2M-token budget.
+
+\begin{table}[h]
+\centering
+\caption{150M equal-FLOPs scaling ladder on \textsc{FineWeb-Edu} (26.2M tokens/run, $1\times$ TPU v5e-1).}
+\label{tab:150m}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Configuration & Active Backbone & Engram $O(1)$ & Val Loss & Val BPB & $\Delta$ BPB & Tok/s & Spikes \\
+\midrule
+\texttt{baseline\_150m} (AdamW $2\times 10^{-3}$) & 113,276,928 & 0 & 5.2447 & 1.8916 & --- & 50,499 & 0 \\
+\texttt{ablation\_150m\_muonh} (+ MuonH) & 113,276,928 & 0 & 4.3314 & 1.5622 & $-0.3294$ & 49,188 & 0 \\
+\texttt{ablation\_150m\_mhc\_engram} (+ mHC + Engram) & 117,035,724 & 33,554,176 & \textbf{4.2272} & \textbf{1.5246} & \textbf{$-0.3670$} & 12,750 & 0 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.92\linewidth]{figures/scaling_150m_tpu_v5e1.png}
+\caption{150M equal-FLOPs scaling curves on \textsc{FineWeb-Edu} (TPU v5e-1). At 26.2M tokens, 50M combined (25.1M active, 1.5691 BPB) beats vanilla 150M AdamW (113.3M active, 1.8916 BPB) by $-0.3225$ BPB.}
+\label{fig:150m}
+\end{figure}
+
+\section{Cross-Scale Analysis}
+Three quantitative findings carry forward directly into our larger model designs:
+\begin{enumerate}
+  \item \textbf{First-order optimizer leverage:} Replacing AdamW with MuonH on 2D matrices delivers $-1.0524$ nats at 50M (1.4\% slower: 132.0k vs.\ 133.9k tok/s) and $-0.9133$ nats at 150M (2.6\% slower: 49.2k vs.\ 50.5k tok/s). Because its throughput cost is negligible, MuonH is a clear default win for any transformer pre-training run.
+  \item \textbf{Architectural gains persist under $3\times$ scaling:} Over an already strong MuonH baseline, 4-stream mHC + Engram ($5\times$ LR) adds $-0.1144$ nats at 50M and $-0.1042$ nats at 150M ($-0.0376$ BPB), widening slightly relative to the remaining entropy gap with zero gradient instability.
+  \item \textbf{4.5$\times$ active-parameter leverage at fixed tokens:} At equal training tokens (26.2M), the 50M combined model (25.1M active backbone parameters, 1.5691 BPB) outperforms vanilla 150M AdamW (113.3M active parameters, 1.8916 BPB) by \textbf{$-0.3225$ BPB} and sits within 0.0069 BPB of 150M MuonH (1.5622 BPB).
+\end{enumerate}
+
+\section{Negative Results and Systems Bottlenecks}
+\label{sec:neg}
+Consistent with Cairn's open-reporting policy, we document five failures and systems costs uncovered during execution:
+\begin{enumerate}
+  \item \textbf{Unfused 4-stream mHC XLA throughput penalty ($3.9\times$ slowdown at 150M):} Widening the residual stream $4\times$ across 18 layers without a fused Pallas or Triton kernel saturates HBM bandwidth in XLA, dropping throughput from 49{,}188 to 12{,}750 tok/s on $1\times$ TPU v5e-1 (and $2.85\times$ at 50M: 132{,}005 $\to$ 46{,}981 tok/s). \emph{Implication:} mHC wins clearly on validation BPB per FLOP and adds zero KV-cache bytes, but scaling past 18 layers requires a fused kernel.
+  \item \textbf{Naive Looped Transformer ($8 \to 12$ effective layers) lost on equal FLOPs:} In Round~1 at 50M, repeating the central block increased per-token compute by $+50\%$. Normalized for equal FLOPs, the looped variant (\texttt{full\_50m}) trailed flat MuonH and was excluded from Round~2 and 150M.
+  \item \textbf{Engram required a $5\times$ learning-rate multiplier:} Under a shared $1\times$ learning rate, sparse N-gram hash tables barely moved validation loss over pure mHC. Splitting \texttt{engram\_tables} into a dedicated $5\times$ LR AdamW parameter group was required to capture the $-0.0166$ nat additional gain at 50M.
+  \item \textbf{Silent \texttt{torch\_xla} and Arrow host-RAM leak in Colab TPU:} Using Hugging Face \texttt{datasets(..., streaming=True)} unexpectedly pulled \texttt{torch\_xla} into our pure-JAX process and grew Arrow buffers until exhausting 47\,GB host RAM. Replacing it with a direct local-Parquet \texttt{pyarrow} streamer (\texttt{src/track\_a/data.py}) eliminated OOM crashes and doubled 50M throughput (60k $\to$ 134k tok/s).
+  \item \textbf{Hardware \texttt{bfloat16} Sinkhorn precision tolerance:} On TPU hardware, 20-step Sinkhorn--Knopp column sums deviate from 1.0 by up to $\sim 8\times 10^{-5}$ (versus $< 10^{-5}$ on CPU \texttt{fp32}). Our on-TPU pytest suite surfaced this directly, leading us to calibrate Birkhoff polytope tolerance bounds explicitly rather than masking numeric drift.
+\end{enumerate}
+
+\section{Limitations and Future Work (\textsc{Cadenza v2})}
+All runs in this report cover a single token budget (26.2M tokens) and dense model sizes up to 150M on one TPU v5e-1. Whether the $-0.913$ to $-1.018$ nat advantage persists past Chinchilla-optimal budgets (10B--100B+ tokens) and whether a fused Triton/Pallas mHC kernel closes the $3.9\times$ wall-clock gap are open questions we aim to test next with dedicated cloud GPU/TPU compute.
+
+Inspired by recent elastic latent recurrence designs \citep{nvidia2026dory2}, our codebase now includes unit-tested implementation scaffolding for \textsc{Cadenza v2} (\texttt{CAIRN-TR-2026-06}): elastic recurrence ($K = 1..4$), zero-initialized 3D per-loop low-rank adapters routed to AdamW, checkpointed depth self-distillation ($\mathrm{KL}(\mathrm{sg}(p_K) \| p_k)$), and entropy-guided dynamic depth routing (10/10 JAX pytest passing locally). \textbf{No \textsc{Cadenza v2} training metrics are claimed in this paper}; the 5-arm 500-step TPU matrix is awaiting accelerator availability.
+
+\section*{Artifacts and Reproducibility}
+Code, configs, unit tests, raw JSON metrics (\texttt{report.json}), and plotting scripts are publicly released under Apache-2.0 at \url{https://github.com/Cairn-Artificial-intelligence/cairn-arch}.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+\end{document}

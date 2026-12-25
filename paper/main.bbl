@@ -1,0 +1,69 @@
+\begin{thebibliography}{10}
+\providecommand{\natexlab}[1]{#1}
+\providecommand{\url}[1]{\texttt{#1}}
+\expandafter\ifx\csname urlstyle\endcsname\relax
+  \providecommand{\doi}[1]{doi: #1}\else
+  \providecommand{\doi}{doi: \begingroup \urlstyle{rm}\Url}\fi
+
+\bibitem[DeepSeek-AI(2025)]{xie2025mhc}
+DeepSeek-AI.
+\newblock mhc: Manifold-constrained hyper-connections.
+\newblock Technical report / research preprint, 2025.
+
+\bibitem[Henry et~al.(2020)Henry, Dachapally, Pawar, and Chen]{henry2020qknorm}
+Alex Henry, Prudhvi~Raj Dachapally, Shubham~Shantaram Pawar, and Yuxuan Chen.
+\newblock Query-key normalization for transformers, 2020.
+\newblock Findings of EMNLP 2020.
+
+\bibitem[Hu et~al.(2024)Hu, Tu, Han, He, Cui, Long, Zheng, Fang, Huang, Zhao,
+  et~al.]{hu2024wsd}
+Shengding Hu, Yuge Tu, Xu~Han, Chaoqun He, Ganqu Cui, Xiang Long, Zhi Zheng,
+  Yewei Fang, Yuxiang Huang, Weilin Zhao, et~al.
+\newblock Minicpm: Unveiling the potential of small language models with
+  scalable training strategies, 2024.
+\newblock Warmup-Stable-Decay (WSD) learning rate schedule.
+
+\bibitem[Jordan et~al.(2024)Jordan, Jin, Boza, Jiacheng, Cesista, Newhouse, and
+  Bernstein]{jordan2024muon}
+Keller Jordan, Yuchen Jin, Vlado Boza, You Jiacheng, Franz Cesista, Laker
+  Newhouse, and Jeremy Bernstein.
+\newblock Muon: An optimizer for hidden layers in neural networks, 2024.
+\newblock URL \url{https://kellerjordan.github.io/posts/muon/}.
+
+\bibitem[Loshchilov and Hutter(2019)]{loshchilov2019adamw}
+Ilya Loshchilov and Frank Hutter.
+\newblock Decoupled weight decay regularization, 2019.
+\newblock ICLR 2019.
+
+\bibitem[{NVIDIA Nemotron Labs}(2026)]{nvidia2026dory2}
+{NVIDIA Nemotron Labs}.
+\newblock Dory2.0-4b: Elastic latent recurrence with last-loop kv cache.
+\newblock arXiv:2610.12582, 2026.
+\newblock URL
+  \url{https://huggingface.co/nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF}.
+
+\bibitem[Penedo et~al.(2024)Penedo, Kydl{\'\i}{\v{c}}ek, Ben~Allal, Lozhkov,
+  Mitchell, Raffel, Von~Werra, and Wolf]{penedo2024finewebedu}
+Guilherme Penedo, Hynek Kydl{\'\i}{\v{c}}ek, Loubna Ben~Allal, Anton Lozhkov,
+  Margaret Mitchell, Colin Raffel, Leandro Von~Werra, and Thomas Wolf.
+\newblock The fineweb datasets: Decanting the web for the finest text data at
+  scale, 2024.
+\newblock HuggingFaceFW/fineweb-edu, sample-10BT.
+
+\bibitem[Shazeer(2020)]{shazeer2020swiglu}
+Noam Shazeer.
+\newblock Glu variants improve transformer, 2020.
+\newblock arXiv:2002.05202.
+
+\bibitem[Sinkhorn and Knopp(1967)]{sinkhorn1967concerning}
+Richard Sinkhorn and Paul Knopp.
+\newblock Concerning nonnegative matrices and doubly stochastic matrices.
+\newblock \emph{Pacific Journal of Mathematics}, 21\penalty0 (2):\penalty0
+  343--348, 1967.
+
+\bibitem[Su et~al.(2021)Su, Lu, Pan, Murtadha, Wen, and Liu]{su2021rope}
+Jianlin Su, Yu~Lu, Shengfeng Pan, Ahmed Murtadha, Bo~Wen, and Yunfeng Liu.
+\newblock Roformer: Enhanced transformer with rotary position embedding, 2021.
+\newblock arXiv:2104.09864.
+
+\end{thebibliography}
